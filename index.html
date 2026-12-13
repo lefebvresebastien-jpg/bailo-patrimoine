@@ -706,6 +706,15 @@ async function loadPatrimoineData(user) {
       _detailId: d.id, _incomplet: false
     })
   })
+  // Plusieurs biens au même nom (ex. deux immeubles « SCI LEFAAL ») : on ajoute la rue pour les distinguer
+  const rue = adr => (adr || '').split(',')[0].replace(/^\s*\d+\s*(bis|ter|[a-z])?\b\s*/i, '').trim()
+  biens.forEach(b => {
+    if (biens.filter(x => x.nom === b.nom).length > 1 && rue(b.adresse)) {
+      const r = rue(b.adresse).toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, sep, l) => sep + l.toUpperCase())
+        .replace(/\b(De|Du|Des|La|Le|Les|D'|L')\b/g, x => x.toLowerCase()).replace(/^(\p{L})/u, l => l.toLowerCase())
+      b.nom = `${b.nom} (${r})`
+    }
+  })
   _data.biens = biens
   // SÉCURITÉ (corrigé le 15/07/2026) : ce badge était figé en dur à "3"
   // dans le HTML pour tous les comptes. Reflète maintenant le vrai nombre
@@ -1308,56 +1317,81 @@ function updateProjection() {
 }
 
 // PLUS-VALUES
+// Estimation de l'impôt sur la plus-value immobilière d'un particulier ou d'une SCI à l'IR (art. 150 U et s. du CGI).
+// Prix d'acquisition majoré des forfaits : 7,5 % de frais d'achat, et 15 % de travaux après 5 ans de détention.
+// Abattements pour durée de détention : impôt sur le revenu (19 %) exonéré après 22 ans,
+// prélèvements sociaux (17,2 %) exonérés après 30 ans. Surtaxe au-delà de 50 000 € de plus-value nette.
+function abattementIR(n) { return n < 6 ? 0 : n >= 22 ? 100 : (n - 5) * 6 }
+function abattementPS(n) { return n < 6 ? 0 : n >= 30 ? 100 : n <= 21 ? (n - 5) * 1.65 : n === 22 ? 28 : 28 + (n - 22) * 9 }
+function surtaxePV(pv) {
+  if (pv <= 50000) return 0
+  const t = [[60000, .02, 20], [100000, .03], [110000, .03, 10], [150000, .04], [160000, .04, 100 / 15], [200000, .05], [210000, .05, 5], [250000, .06], [260000, .06, 4]]
+  for (const [max, taux, lissage] of t) if (pv <= max) return Math.max(0, pv * taux - (lissage ? (max - pv) / lissage : 0))
+  return pv * .06
+}
+function calcPlusValue(b) {
+  const an = new Date().getFullYear()
+  if (!b.annee_achat || !b.valeur_achat || !b.valeur_estimee || b.annee_achat > an) return { incomplet: true }
+  const annees = an - b.annee_achat
+  const gain = b.valeur_estimee - b.valeur_achat
+  const prixAcq = b.valeur_achat * (1 + .075 + (annees > 5 ? .15 : 0))
+  const base = Math.max(0, b.valeur_estimee - prixAcq)
+  const abIR = abattementIR(annees), abPS = abattementPS(annees)
+  const netIR = base * (1 - abIR / 100), netPS = base * (1 - abPS / 100)
+  const impot = netIR * .19 + netPS * .172 + surtaxePV(netIR)
+  return { annees, gain, pct: Math.round(gain / b.valeur_achat * 100), abIR, abPS, netIR, impot,
+    exoIR: b.annee_achat + 22, exoTotale: b.annee_achat + 30 }
+}
+const pvManquant = b => `<span onclick="openBienModal('${b.id}')" style="cursor:pointer;color:var(--amber)">Prix ou année d'achat manquant · ✎ Compléter</span>`
+const fmtAb = x => (Math.round(x * 100) / 100).toString().replace('.', ',')
+
 function renderPlusvalues() {
   const locatifs = _data.biens.filter(b => b.type !== 'rp')
+  const an = new Date().getFullYear()
   document.getElementById('pv-list').innerHTML = locatifs.map(b => {
-    const pv = b.valeur_estimee - b.valeur_achat
-    const pct = Math.round((pv / b.valeur_achat) * 100)
-    const annees = new Date().getFullYear() - b.annee_achat
-    const abattement = Math.min(100, annees * 6)
-    const pvNette = pv * (1 - abattement / 100)
+    const r = calcPlusValue(b)
     return `<div class="pv-item">
       <div style="width:36px;height:36px;border-radius:10px;background:${b.color}22;display:flex;align-items:center;justify-content:center;flex-shrink:0">
         <i class="ti ${b.icon}" style="color:${b.color};font-size:16px"></i>
       </div>
       <div class="pv-info">
         <div class="pv-name">${b.nom}</div>
-        <div class="pv-detail">Acheté ${fmt(b.valeur_achat)} en ${b.annee_achat} · Détenu ${annees} ans · Abattement ${abattement} %</div>
+        <div class="pv-detail">${r.incomplet ? pvManquant(b) : `Acheté ${fmt(b.valeur_achat)} en ${b.annee_achat} · Détenu ${r.annees} ans · Abattement ${fmtAb(r.abIR)} % (impôt) / ${fmtAb(r.abPS)} % (prél. sociaux)`}</div>
       </div>
       <div class="pv-right">
-        <div class="pv-val up">+${fmt(pv)}</div>
-        <div class="pv-pct up">+${pct} %</div>
+        <div class="pv-val ${r.gain < 0 ? 'down' : 'up'}">${r.incomplet ? '—' : (r.gain >= 0 ? '+' : '') + fmt(r.gain)}</div>
+        <div class="pv-pct ${r.gain < 0 ? 'down' : 'up'}">${r.incomplet ? '' : (r.pct >= 0 ? '+' : '') + r.pct + ' %'}</div>
       </div>
       <div style="text-align:right;margin-left:10px">
         <div style="font-size:12px;color:var(--muted)">PV nette imposable</div>
-        <div style="font-size:15px;font-weight:600;color:var(--amber)">${fmt(pvNette)}</div>
+        <div style="font-size:15px;font-weight:600;color:var(--amber)">${r.incomplet ? '—' : fmt(r.netIR)}</div>
       </div>
     </div>`
   }).join('')
 
   document.getElementById('pv-simulation').innerHTML = `
-    <p style="font-size:12px;color:var(--muted);margin-bottom:14px">En cas de vente aujourd'hui, après abattement pour durée de détention :</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:14px">En cas de vente aujourd'hui (impôt 19 %, prélèvements sociaux 17,2 % et surtaxe éventuelle, frais d'achat et travaux au forfait) :</p>
     ${locatifs.map(b => {
-      const pv = b.valeur_estimee - b.valeur_achat
-      const annees = new Date().getFullYear() - b.annee_achat
-      const abattement = Math.min(100, annees * 6)
-      const pvNette = pv * (1 - abattement / 100)
-      const impot = pvNette * 0.362
+      const r = calcPlusValue(b)
+      const txt = r.incomplet ? 'À compléter' : r.impot > 0 ? '- ' + fmt(r.impot) + ' d\'impôt' : 'Exonéré'
       return `<div class="rapport-row">
         <span class="rapport-row-label">${b.nom.split('—')[0].trim()}</span>
-        <span class="rapport-row-val ${impot > 0 ? 'down' : 'up'}">${impot > 0 ? '- ' + fmt(impot) + ' d\'impôt' : 'Exonéré'}</span>
+        <span class="rapport-row-val ${r.incomplet ? '' : r.impot > 0 ? 'down' : 'up'}">${txt}</span>
       </div>`
-    }).join('')}`
+    }).join('')}
+    <p style="font-size:11px;color:var(--muted);margin-top:12px">Estimation indicative : vos frais et travaux réels, s'ils sont plus élevés que les forfaits, réduisent l'impôt. En SCI, la surtaxe s'apprécie selon la part de chaque associé.</p>`
 
   document.getElementById('pv-timeline').innerHTML = locatifs.map(b => {
-    const annees = new Date().getFullYear() - b.annee_achat
-    const anneeExoneration = b.annee_achat + 22
-    const yearsLeft = Math.max(0, anneeExoneration - new Date().getFullYear())
+    const r = calcPlusValue(b)
+    const sub = r.incomplet ? 'Année d\'achat à compléter'
+      : an >= r.exoTotale ? 'Exonération totale atteinte !'
+      : an >= r.exoIR ? `Exonéré d'impôt sur le revenu · prélèvements sociaux jusqu'en ${r.exoTotale}`
+      : `Exonération de l'impôt en ${r.exoIR} (dans ${r.exoIR - an} ans), totale en ${r.exoTotale}`
     return `<div class="tl-item">
       <div class="tl-dot" style="background:${b.color}22"><i class="ti ${b.icon}" style="color:${b.color};font-size:10px"></i></div>
       <div class="tl-content">
         <div class="tl-title">${b.nom.split('—')[0].trim()}</div>
-        <div class="tl-sub">${yearsLeft === 0 ? 'Exonération totale atteinte !' : 'Exonération totale dans ' + yearsLeft + ' ans (en ' + anneeExoneration + ')'}</div>
+        <div class="tl-sub">${sub}</div>
       </div>
     </div>`
   }).join('')
