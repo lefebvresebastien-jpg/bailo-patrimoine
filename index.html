@@ -613,6 +613,43 @@ const _data = {
 }
 let _gestionProperties = [] // liste brute des biens Gestion (pont via fonction serveur)
 let _loyersParBien = {} // loyers mensuels réels par property_id (calculés depuis les baux)
+// Dossiers banquier de Bailo Finance (table finance_dossiers, même base) : on y reprend ce qui a déjà
+// été saisi (prix d'achat, mensualité, taxe foncière, assurance, copropriété) pour ne pas le redemander.
+let _financeDossiers = []
+const _nbr = v => parseFloat(String(v ?? '').replace(/\s/g, '').replace(',', '.')) || 0
+const _normAdr = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/\b(bis|ter)\b/g, ' ').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim()
+function dossierFinance(adresse, lienId) {
+  if (lienId) return _financeDossiers.find(x => x.dossier_id === lienId) || null
+  const a = _normAdr((adresse || '').split(',')[0])
+  if (!a) return null
+  const num = (a.match(/^\d+/) || [])[0]
+  const mots = a.replace(/^\d+\s*/, '').split(' ').filter(w => w.length > 3)
+  if (!mots.length) return null
+  const trouves = _financeDossiers.filter(x => {
+    const xa = _normAdr(x.data?.['b-adresse'])
+    const xn = (xa.match(/^\d+/) || [])[0]
+    return xa && (!num || !xn || num === xn) && mots.every(w => xa.includes(w))
+  })
+  return trouves.length === 1 ? trouves[0] : null
+}
+function valeursFinance(x) {
+  const d = x?.data || {}
+  return {
+    valeur_achat: _nbr(d['b-prix-achat']) || _nbr(d['b-prix-bien']),
+    credit: Math.round(_nbr(d['b-mensualite'])),
+    tf: Math.round(_nbr(d['b-taxe-fonciere']) / 12),          // saisie à l'année dans Finance
+    assurance: Math.round(_nbr(d['b-assurance-pno']) / 12),   // idem
+    charges: Math.round(_nbr(d['b-charges-copro']) / 12)      // idem
+  }
+}
+// complète seulement les cases vides du bien avec les chiffres du dossier banquier
+function completerDepuisFinance(b, dossier) {
+  b._financeDossier = dossier || null
+  if (!dossier) return
+  const v = valeursFinance(dossier)
+  for (const k of Object.keys(v)) if (!b[k] && v[k]) b[k] = v[k]
+}
 let _currentUserId = null
 let _currentUserEmail = ''
 // Ajoute ?expect=<email> aux liens vers un autre module Bailo : le module cible
@@ -653,6 +690,10 @@ async function loadPatrimoineData(user) {
   // 2. Récupérer les infos patrimoniales complémentaires déjà saisies
   const { data: detailsData } = await db.from('patrimoine_details').select('*')
   const details = detailsData || []
+  try {
+    const { data: dos, error } = await db.from('finance_dossiers').select('dossier_id,label,data,updated_at')
+    _financeDossiers = error ? [] : (dos || [])
+  } catch (e) { _financeDossiers = [] }
 
   // 3. Récupérer le profil perso (revenus, train de vie)
   const { data: profilData } = await db.from('patrimoine_profil').select('*').maybeSingle()
@@ -691,8 +732,11 @@ async function loadPatrimoineData(user) {
       assurance_nom: d?.assurance_nom || '',
       assurance_notes: d?.assurance_notes || '',
       _detailId: d?.id || null,
-      _incomplet: !d
+      _incomplet: !d,
+      finance_dossier_id: d?.finance_dossier_id || null
     })
+    const b = biens[biens.length - 1]
+    completerDepuisFinance(b, dossierFinance(b.adresse, b.finance_dossier_id))
   })
   details.filter(d => !d.property_id).forEach(d => {
     biens.push({
@@ -703,8 +747,10 @@ async function loadPatrimoineData(user) {
       duree_credit_restante: d.duree_credit_restante || 0, color: d.color || '#9ca3af', icon: d.icon || 'ti-home-2',
       banque_nom: d.banque_nom || '', banque_notes: d.banque_notes || '',
       assurance_nom: d.assurance_nom || '', assurance_notes: d.assurance_notes || '',
-      _detailId: d.id, _incomplet: false
+      _detailId: d.id, _incomplet: false, finance_dossier_id: d.finance_dossier_id || null
     })
+    const b = biens[biens.length - 1]
+    completerDepuisFinance(b, dossierFinance(b.adresse, b.finance_dossier_id))
   })
   // Plusieurs biens au même nom (ex. deux immeubles « SCI LEFAAL ») : on ajoute la rue pour les distinguer
   const rue = adr => (adr || '').split(',')[0].replace(/^\s*\d+\s*(bis|ter|[a-z])?\b\s*/i, '').trim()
@@ -730,7 +776,11 @@ async function loadPatrimoineData(user) {
 async function savePatrimoineDetail(payload) {
   payload.user_id = _currentUserId
   payload.updated_at = new Date().toISOString()
-  const { error } = await db.from('patrimoine_details').upsert(payload)
+  let { error } = await db.from('patrimoine_details').upsert(payload)
+  if (error && 'finance_dossier_id' in payload && /finance_dossier_id/.test(error.message || '')) {
+    delete payload.finance_dossier_id                       // colonne pas encore créée : on enregistre le reste
+    ;({ error } = await db.from('patrimoine_details').upsert(payload))
+  }
   return !error
 }
 
@@ -781,9 +831,30 @@ function openBienModal(bienId) {
   document.getElementById('bien-modal-banque-notes').value = b?.banque_notes || ''
   document.getElementById('bien-modal-assurance-nom').value = b?.assurance_nom || ''
   document.getElementById('bien-modal-assurance-notes').value = b?.assurance_notes || ''
+  const sel = document.getElementById('bien-modal-finance')
+  const lie = b?._financeDossier?.dossier_id || ''
+  sel.innerHTML = '<option value="">— Aucun —</option>' + _financeDossiers.map(x =>
+    `<option value="${x.dossier_id}" ${x.dossier_id === lie ? 'selected' : ''}>${(x.label || x.data?.['b-adresse'] || 'Dossier').replace(/</g, '&lt;')}</option>`).join('')
+  document.getElementById('bien-modal-finance-wrap').style.display = _financeDossiers.length ? 'block' : 'none'
+  document.getElementById('bien-modal-finance-aide').textContent = lie
+    ? 'Les chiffres déjà saisis dans ce dossier sont repris ci-dessous. L\'année d\'achat et la valeur estimée restent à indiquer ici.'
+    : 'Choisissez le dossier de ce bien pour reprendre ses chiffres sans les ressaisir.'
   const delBtn = document.getElementById('bien-modal-delete')
   delBtn.style.display = (!isGestionBien && _bienModalTarget._detailId) ? 'block' : 'none'
   document.getElementById('bien-modal').style.display = 'flex'
+}
+
+// choix d'un dossier dans la modale : remplit seulement les cases encore vides
+function appliquerDossierModal() {
+  const x = _financeDossiers.find(d => d.dossier_id === document.getElementById('bien-modal-finance').value)
+  if (!x) return
+  const v = valeursFinance(x)
+  const champs = { valeur_achat: 'bien-modal-valeur-achat', credit: 'bien-modal-credit', tf: 'bien-modal-tf', assurance: 'bien-modal-assurance', charges: 'bien-modal-charges' }
+  for (const [k, id] of Object.entries(champs)) {
+    const el = document.getElementById(id)
+    if (!parseFloat(el.value) && v[k]) el.value = v[k]
+  }
+  document.getElementById('bien-modal-finance-aide').textContent = 'Chiffres repris du dossier banquier. L\'année d\'achat et la valeur estimée restent à indiquer ici.'
 }
 
 function closeBienModal() {
@@ -810,7 +881,8 @@ async function saveBienModal() {
     banque_nom: document.getElementById('bien-modal-banque-nom').value.trim(),
     banque_notes: document.getElementById('bien-modal-banque-notes').value.trim(),
     assurance_nom: document.getElementById('bien-modal-assurance-nom').value.trim(),
-    assurance_notes: document.getElementById('bien-modal-assurance-notes').value.trim()
+    assurance_notes: document.getElementById('bien-modal-assurance-notes').value.trim(),
+    finance_dossier_id: document.getElementById('bien-modal-finance').value || null
   }
   if (!payload.id) delete payload.id
   const ok = await savePatrimoineDetail(payload)
@@ -1692,6 +1764,11 @@ init()
     <div id="bien-modal-adresse-wrap" style="margin-bottom:12px">
       <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px">Adresse</label>
       <input id="bien-modal-adresse" class="auth-input" style="margin-bottom:0">
+    </div>
+    <div id="bien-modal-finance-wrap" style="margin-bottom:12px">
+      <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px">Dossier banquier (Bailo Finance)</label>
+      <select id="bien-modal-finance" class="auth-input" style="margin-bottom:0" onchange="appliquerDossierModal()"></select>
+      <div id="bien-modal-finance-aide" style="font-size:11.5px;color:var(--muted);margin-top:4px"></div>
     </div>
     <div style="margin-bottom:12px">
       <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px">Type</label>
