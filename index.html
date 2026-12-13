@@ -538,14 +538,30 @@ input, select, textarea { font-family: var(--font); }
                   <option value="reinvestir">Réinvestir dans un nouveau bien</option>
                 </select>
               </div>
+              <div class="sim-field">
+                <span class="sim-label">Frais de vente : agence, diagnostics… (€)</span>
+                <input class="sim-input" type="number" id="sim-frais" placeholder="0" oninput="updateSimulation()">
+              </div>
+              <div class="sim-field">
+                <span class="sim-label">Indemnités de remboursement anticipé (€)</span>
+                <input class="sim-input" type="number" id="sim-ira" placeholder="estimation auto" oninput="_iraManuel=true;updateSimulation()">
+              </div>
+              <div class="sim-field">
+                <span class="sim-label">Nombre d'associés de la SCI (pour la surtaxe)</span>
+                <input class="sim-input" type="number" id="sim-associes" min="1" value="1" oninput="updateSimulation()">
+              </div>
+              <div class="sim-field" style="justify-content:flex-end">
+                <label style="display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer"><input type="checkbox" id="sim-forfait-travaux" checked onchange="updateSimulation()"> Forfait travaux 15 % (si détenu plus de 5 ans)</label>
+              </div>
             </div>
             <div id="sim-alerte" style="display:none;margin:4px 0 12px;padding:10px 12px;border-radius:8px;background:rgba(251,191,36,.12);color:#fbbf24;font-size:13px"></div>
             <div class="sim-result" id="sim-result">
-              <div class="sim-kpi"><div class="sim-kpi-label">Capital net libéré</div><div class="sim-kpi-val" id="sim-capital">—</div></div>
+              <div class="sim-kpi"><div class="sim-kpi-label">Net en poche (après impôt et frais)</div><div class="sim-kpi-val" id="sim-capital">—</div></div>
               <div class="sim-kpi"><div class="sim-kpi-label">Variation cash-flow/mois</div><div class="sim-kpi-val" id="sim-cf">—</div></div>
               <div class="sim-kpi"><div class="sim-kpi-label">Nouveau taux d'endettement</div><div class="sim-kpi-val" id="sim-endettement">—</div></div>
               <div class="sim-kpi"><div class="sim-kpi-label">Capacité emprunt estimée</div><div class="sim-kpi-val" id="sim-capacite">—</div></div>
             </div>
+            <div id="sim-pv" style="margin-top:14px"></div>
           </div>
           <div class="card">
             <div class="card-header"><span class="card-title">Comparaison avant / après vente</span></div>
@@ -1512,6 +1528,7 @@ function initSimulation() {
 // quand on choisit un bien : on reprend SON prix estimé et SON capital restant dû
 function choisirBienSimulation() {
   const b = _data.biens.find(x => String(x.id) === document.getElementById('sim-bien').value)
+  _iraManuel = false
   if (b) {
     document.getElementById('sim-prix').value = b.valeur_estimee || ''
     document.getElementById('sim-crd').value = crdEstime(b) || ''
@@ -1519,6 +1536,43 @@ function choisirBienSimulation() {
   updateSimulation()
 }
 
+// ---------- Plus-value immobilière (particulier / SCI à l'IR), règles 2026 ----------
+// IR 19 %, prélèvements sociaux 17,2 % (non concernés par la hausse de CSG 2026), abattements pour durée de détention,
+// frais d'acquisition forfait 7,5 %, travaux forfait 15 % après 5 ans, surtaxe au-delà de 50 000 € de PV imposable (par associé).
+let _iraManuel = false
+function abattIR(a) { return a <= 5 ? 0 : a >= 22 ? 1 : 0.06 * (a - 5) }
+function abattPS(a) { if (a <= 5) return 0; if (a >= 30) return 1; if (a <= 21) return 0.0165 * (a - 5); return 0.264 + 0.016 + 0.09 * (a - 22) }
+function surtaxePV(pv) {
+  const T = [[50000,60000,0.02,1/20],[100000,110000,0.03,1/10],[150000,160000,0.04,15/100],[200000,210000,0.05,20/100],[250000,260000,0.06,25/100]]
+  if (pv <= 50000) return 0
+  let taux = 0
+  for (const [bas, haut, t, k] of T) {
+    if (pv > bas && pv <= haut) return Math.max(0, t * pv - (haut - pv) * k)
+    if (pv > haut) taux = t
+  }
+  return taux * pv
+}
+function calculPlusValue(bien, prix, frais, forfaitTravaux, associes) {
+  const r = { exonere:false, manque:[] }
+  if (!bien) return null
+  if (bien.type === 'rp') { r.exonere = true; r.raison = 'résidence principale : plus-value exonérée'; r.impot = 0; return r }
+  const achat = Number(bien.valeur_achat) || 0, an = Number(bien.annee_achat) || 0
+  if (!achat) r.manque.push("prix d'achat"); if (!an) r.manque.push("année d'achat")
+  if (r.manque.length) return r
+  r.annees = Math.max(0, new Date().getFullYear() - an)
+  r.fraisAcq = Math.round(achat * 0.075)
+  r.travaux = forfaitTravaux && r.annees > 5 ? Math.round(achat * 0.15) : 0
+  r.prixAcq = achat + r.fraisAcq + r.travaux
+  r.prixCession = prix - (frais || 0)
+  r.pvBrute = Math.max(0, r.prixCession - r.prixAcq)
+  r.abIR = abattIR(r.annees); r.abPS = abattPS(r.annees)
+  r.baseIR = Math.round(r.pvBrute * (1 - r.abIR)); r.basePS = Math.round(r.pvBrute * (1 - r.abPS))
+  r.ir = Math.round(r.baseIR * 0.19); r.ps = Math.round(r.basePS * 0.172)
+  const n = Math.max(1, Math.round(associes || 1))
+  r.surtaxe = Math.round(surtaxePV(r.baseIR / n) * n)
+  r.impot = r.ir + r.ps + r.surtaxe
+  return r
+}
 function updateSimulation() {
   const bienId = document.getElementById('sim-bien').value
   const prix = parseFloat(document.getElementById('sim-prix').value) || 0
@@ -1533,7 +1587,32 @@ function updateSimulation() {
   al.innerHTML = msgs.join('<br>'); al.style.display = msgs.length ? '' : 'none'
   const reinvest = document.getElementById('sim-reinvest').value
 
-  const capital = prix - crd
+  const frais = parseFloat(document.getElementById('sim-frais').value) || 0
+  const iraAuto = Math.round(Math.min(crd * 0.03, crd * TAUX_CRD / 2))
+  if (!_iraManuel) document.getElementById('sim-ira').value = crd ? iraAuto : ''
+  const ira = parseFloat(document.getElementById('sim-ira').value) || 0
+  const pv = calculPlusValue(bien, prix, frais, document.getElementById('sim-forfait-travaux').checked, parseFloat(document.getElementById('sim-associes').value) || 1)
+  const impotPV = pv && pv.impot != null ? pv.impot : 0
+  const capital = prix - crd - frais - ira - impotPV
+  const pct = x => (x * 100).toFixed(1).replace('.', ',') + ' %'
+  const boxPV = document.getElementById('sim-pv')
+  if (!bien) boxPV.innerHTML = ''
+  else if (pv.exonere) boxPV.innerHTML = `<div style="font-size:13px;color:var(--muted)">🏠 ${bien.nom} : ${pv.raison}.</div>`
+  else if (pv.manque.length) boxPV.innerHTML = `<div style="font-size:13px;color:#fbbf24">⚠️ Impossible de calculer l'impôt sur la plus-value : il manque ${pv.manque.join(' et ')} de <b>${bien.nom}</b> (à compléter dans Mes biens). Le « net en poche » ne le déduit pas encore.</div>`
+  else boxPV.innerHTML = `<div style="font-size:13px;line-height:1.7">
+      <div style="font-weight:600;margin-bottom:4px">🧾 Impôt sur la plus-value — ${bien.nom} (détenu ${pv.annees} an${pv.annees>1?'s':''})</div>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:2px 16px;max-width:560px">
+        <span>Prix de vente − frais de vente</span><b>${fmt(pv.prixCession)}</b>
+        <span>Prix d'achat + frais d'achat (forfait 7,5 %)${pv.travaux ? ' + travaux (forfait 15 %)' : ''}</span><b>− ${fmt(pv.prixAcq)}</b>
+        <span>Plus-value brute</span><b>${fmt(pv.pvBrute)}</b>
+        <span>Impôt sur le revenu 19 % (abattement ${pct(pv.abIR)})</span><b>${fmt(pv.ir)}</b>
+        <span>Prélèvements sociaux 17,2 % (abattement ${pct(pv.abPS)})</span><b>${fmt(pv.ps)}</b>
+        ${pv.surtaxe ? `<span>Surtaxe plus-value élevée</span><b>${fmt(pv.surtaxe)}</b>` : ''}
+        <span style="border-top:1px solid var(--border);padding-top:4px">Total impôt</span><b style="border-top:1px solid var(--border);padding-top:4px;color:#f87171">${fmt(pv.impot)}</b>
+      </div>
+      <div style="margin-top:8px;font-size:12px;color:var(--muted)">Net en poche = prix ${fmt(prix)} − capital restant dû ${fmt(crd)} − frais ${fmt(frais)} − remboursement anticipé ${fmt(ira)} − impôt ${fmt(pv.impot)}.
+        Durée calculée en années civiles depuis ${bien.annee_achat}. Exonération d'impôt sur le revenu après 22 ans, totale après 30 ans.
+        Estimation indicative (règles 2026) : à faire confirmer par ton notaire ou ton comptable avant de vendre.</div></div>`
   const cfChange = bien ? bien.credit : 0
   const nouvelEndettement = Math.max(0, getTauxEndettement() - (bien ? (bien.credit / (getTotalCredit())) * getTauxEndettement() : 0))
   const capaciteEmprunt = Math.round((_data.revenus_perso.salaire + _data.revenus_perso.autre) * 0.35 * 12 / 0.004)
