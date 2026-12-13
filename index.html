@@ -753,9 +753,11 @@ async function loadPatrimoineData(user) {
     completerDepuisFinance(b, dossierFinance(b.adresse, b.finance_dossier_id))
   })
   // Plusieurs biens au même nom (ex. deux immeubles « SCI LEFAAL ») : on ajoute la rue pour les distinguer
-  const rue = adr => (adr || '').split(',')[0].replace(/^\s*\d+\s*(bis|ter|[a-z])?\b\s*/i, '').trim()
+  // (les doublons sont repérés avant de renommer, sinon le dernier du groupe n'était plus vu comme doublon)
+  const rue = adr => (adr || '').split(',')[0].replace(/^\s*\d+(\s*[\/-]\s*\d+)*\s*(bis|ter|[a-z])?\b\s*/i, '').trim()
+  const homonymes = new Set(biens.filter(b => biens.filter(x => x.nom === b.nom).length > 1))
   biens.forEach(b => {
-    if (biens.filter(x => x.nom === b.nom).length > 1 && rue(b.adresse)) {
+    if (homonymes.has(b) && rue(b.adresse)) {
       const r = rue(b.adresse).toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, sep, l) => sep + l.toUpperCase())
         .replace(/\b(De|Du|Des|La|Le|Les|D'|L')\b/g, x => x.toLowerCase()).replace(/^(\p{L})/u, l => l.toLowerCase())
       b.nom = `${b.nom} (${r})`
