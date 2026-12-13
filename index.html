@@ -518,7 +518,7 @@ input, select, textarea { font-family: var(--font); }
             <div class="sim-form">
               <div class="sim-field">
                 <span class="sim-label">Bien à vendre</span>
-                <select class="sim-input" id="sim-bien" onchange="updateSimulation()">
+                <select class="sim-input" id="sim-bien" onchange="choisirBienSimulation()">
                   <option value="">-- Sélectionner --</option>
                 </select>
               </div>
@@ -539,6 +539,7 @@ input, select, textarea { font-family: var(--font); }
                 </select>
               </div>
             </div>
+            <div id="sim-alerte" style="display:none;margin:4px 0 12px;padding:10px 12px;border-radius:8px;background:rgba(251,191,36,.12);color:#fbbf24;font-size:13px"></div>
             <div class="sim-result" id="sim-result">
               <div class="sim-kpi"><div class="sim-kpi-label">Capital net libéré</div><div class="sim-kpi-val" id="sim-capital">—</div></div>
               <div class="sim-kpi"><div class="sim-kpi-label">Variation cash-flow/mois</div><div class="sim-kpi-val" id="sim-cf">—</div></div>
@@ -939,12 +940,24 @@ function getCashflow(b) {
   return b.loyers - b.credit - (b.tf || 0) - (b.assurance || 0) - (b.charges || 0)
 }
 
+// Capital restant dû estimé à partir de la mensualité et des années restantes.
+// (Avant : mensualité × mois restants, ce qui compte aussi les intérêts futurs et surestime la dette.)
+// Taux moyen supposé 3,5 %. Renvoie null si la durée est incohérente (> 40 ans : saisie en mois ou en année de fin ?).
+const TAUX_CRD = 0.035
+function crdEstime(b) {
+  const m = Number(b?.credit) || 0, ans = Number(b?.duree_credit_restante) || 0
+  if (!m || !ans) return 0
+  if (ans > 40) return null
+  const n = Math.round(ans * 12), r = TAUX_CRD / 12
+  return Math.round(m * (1 - Math.pow(1 + r, -n)) / r)
+}
+const biensDureeIncoherente = () => _data.biens.filter(b => crdEstime(b) === null)
 function getTotalLoyers() { return _data.biens.filter(b => b.type !== 'rp').reduce((s, b) => s + b.loyers, 0) }
 function getTotalCharges() { return _data.biens.reduce((s, b) => s + b.credit + (b.tf || 0) + (b.assurance || 0) + (b.charges || 0), 0) }
 function getTotalCashflow() { return getTotalLoyers() - getTotalCharges() + _data.revenus_perso.salaire + _data.revenus_perso.autre }
 function getPatrimoineNet() {
   const actifs = _data.biens.reduce((s, b) => s + b.valeur_estimee, 0)
-  const dettes = _data.biens.reduce((s, b) => s + b.credit * b.duree_credit_restante * 12, 0)
+  const dettes = _data.biens.reduce((s, b) => s + (crdEstime(b) || 0), 0)
   return actifs - Math.min(dettes, actifs * 0.6)
 }
 function getValeurTotale() { return _data.biens.reduce((s, b) => s + b.valeur_estimee, 0) }
@@ -1112,7 +1125,7 @@ function genererAlertes() {
 
   const rp = _data.biens.find(b => b.type === 'rp')
   if (rp && rp.valeur_estimee > 0) {
-    const detteRestante = (rp.credit || 0) * (rp.duree_credit_restante || 0) * 12
+    const detteRestante = crdEstime(rp) || 0
     const netVente = Math.max(0, rp.valeur_estimee - detteRestante)
     if (netVente > 0) {
       alertes.push({ type: 'purple', text: `<b>Résidence principale</b> : la vente libère ~${fmt(netVente)} nets et +${fmt(rp.credit || 0)}/mois de cash-flow.` })
@@ -1489,18 +1502,35 @@ function initSimulation() {
     // existe, sinon champs vides.
     const rp = _data.biens.find(b => b.type === 'rp') || _data.biens[0]
     if (rp) {
+      sel.value = String(rp.id)
       document.getElementById('sim-prix').value = rp.valeur_estimee || ''
-      document.getElementById('sim-crd').value = Math.round((rp.credit || 0) * (rp.duree_credit_restante || 0) * 12) || ''
+      document.getElementById('sim-crd').value = crdEstime(rp) || ''
     }
     updateSimulation()
   }
 }
+// quand on choisit un bien : on reprend SON prix estimé et SON capital restant dû
+function choisirBienSimulation() {
+  const b = _data.biens.find(x => String(x.id) === document.getElementById('sim-bien').value)
+  if (b) {
+    document.getElementById('sim-prix').value = b.valeur_estimee || ''
+    document.getElementById('sim-crd').value = crdEstime(b) || ''
+  }
+  updateSimulation()
+}
 
 function updateSimulation() {
-  const bienId = parseInt(document.getElementById('sim-bien').value)
+  const bienId = document.getElementById('sim-bien').value
   const prix = parseFloat(document.getElementById('sim-prix').value) || 0
   const crd = parseFloat(document.getElementById('sim-crd').value) || 0
-  const bien = _data.biens.find(b => b.id === bienId)
+  const bien = _data.biens.find(b => String(b.id) === bienId)
+  const al = document.getElementById('sim-alerte'), inco = biensDureeIncoherente()
+  const msgs = []
+  if (bien && crdEstime(bien) === null) msgs.push(`⚠️ <b>${bien.nom}</b> : « Crédit restant » = ${bien.duree_credit_restante} ans, c'est sûrement une erreur de saisie (des mois ou l'année de fin ?). Corrige-le dans <b>Mes biens</b> (en années), ou saisis le capital restant dû à la main ci-dessus.`)
+  else if (!bien && inco.length) msgs.push(`⚠️ Durée de crédit incohérente pour : ${inco.map(b => `<b>${b.nom}</b> (${b.duree_credit_restante} ans)`).join(', ')}. Corrige-la dans <b>Mes biens</b>.`)
+  if (crd > prix * 3 && prix > 0) msgs.push(`⚠️ Le capital restant dû (${fmt(crd)}) est bien plus grand que le prix de vente : vérifie le chiffre (tableau d'amortissement de la banque).`)
+  if (!bien) msgs.push(`Choisis le bien à vendre dans la liste : son prix estimé et son capital restant dû se remplissent tout seuls.`)
+  al.innerHTML = msgs.join('<br>'); al.style.display = msgs.length ? '' : 'none'
   const reinvest = document.getElementById('sim-reinvest').value
 
   const capital = prix - crd
