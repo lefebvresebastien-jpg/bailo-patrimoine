@@ -992,6 +992,16 @@ function getTauxEndettement() {
   if (revenus <= 0) return 0
   return (getTotalCredit() / revenus) * 100
 }
+// Différentiel locatif (méthode bancaire pour investisseurs) : on ne retient que le solde
+// 70 % des loyers − crédits locatifs ; seul le crédit de la résidence principale reste une charge personnelle.
+function getTauxEndettementDiff() {
+  const rp = _data.biens.filter(b => b.type === 'rp').reduce((s, b) => s + (b.credit || 0), 0)
+  const credLoc = _data.biens.filter(b => b.type !== 'rp').reduce((s, b) => s + (b.credit || 0), 0)
+  const net = getTotalLoyers() * 0.7 - credLoc
+  const revenus = _data.revenus_perso.salaire + _data.revenus_perso.autre + Math.max(0, net)
+  if (revenus <= 0) return 0
+  return ((rp + Math.max(0, -net)) / revenus) * 100
+}
 function getRendement() {
   const loyers = getTotalLoyers() * 12
   const valeur = _data.biens.filter(b => b.type !== 'rp').reduce((s, b) => s + b.valeur_estimee, 0)
@@ -1015,7 +1025,8 @@ function calcScore() {
   }
 
   const cf = locatifs.reduce((s, b) => s + getCashflow(b), 0)
-  const endettement = getTauxEndettement()
+  // la plupart des banques regardent le différentiel locatif pour un investisseur : on retient le plus favorable
+  const endettement = Math.min(getTauxEndettement(), getTauxEndettementDiff())
   const rendement = getRendement()
   const pv = locatifs.reduce((s, b) => s + (b.valeur_estimee - b.valeur_achat), 0)
 
@@ -1070,7 +1081,9 @@ function renderDashboard() {
   const endettement = getTauxEndettement()
   document.getElementById('kpi-endettement').textContent = fmtPct(endettement)
   document.getElementById('kpi-endettement').className = 'kpi-value ' + (endettement > 50 ? 'down' : endettement > 35 ? 'neutral' : 'up')
-  document.getElementById('kpi-endettement-sub').textContent = endettement > 50 ? 'Élevé — risque de refus bancaire' : 'Dans la norme'
+  const endDiff = getTauxEndettementDiff()
+  document.getElementById('kpi-endettement-sub').textContent = (endettement > 35 ? (endettement > 50 ? 'Élevé' : 'Au-dessus de 35 %') : 'Dans la norme')
+    + ' · différentiel locatif : ' + fmtPct(endDiff)
 
   // Biens list dashboard
   const locatifs = _data.biens.filter(b => b.type !== 'rp')
