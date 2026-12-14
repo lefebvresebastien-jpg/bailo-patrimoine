@@ -423,12 +423,12 @@ input, select, textarea { font-family: var(--font); }
             <div class="kpi-card">
               <div class="kpi-label"><i class="ti ti-equal" style="color:var(--amber)"></i> Cash-flow net</div>
               <div class="kpi-value" id="cf-net">—</div>
-              <div class="kpi-sub">Avant impôts</div>
+              <div class="kpi-sub" id="cf-net-sub">Avant impôts</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label"><i class="ti ti-moneybag" style="color:var(--accent)"></i> Revenus perso totaux</div>
               <div class="kpi-value" id="cf-total">—</div>
-              <div class="kpi-sub">CF + salaires</div>
+              <div class="kpi-sub" id="cf-total-sub">CF + salaires</div>
             </div>
           </div>
           <div class="row-2">
@@ -1270,6 +1270,9 @@ function renderCashflow() {
   document.getElementById('cf-net').textContent = fmt(cf)
   document.getElementById('cf-net').className = 'kpi-value ' + (cf >= 0 ? 'up' : 'down')
   document.getElementById('cf-total').textContent = fmt(total)
+  const fisc = impotFoncierEstime(), apresImpot = Math.round(cf - fisc.impot / 12)
+  document.getElementById('cf-net-sub').innerHTML = `Avant impôts · <b style="color:${apresImpot>=0?'var(--green)':'var(--red)'}">≈ ${fmt(apresImpot)} après impôts</b> (−${fmt(fisc.impot/12)}/mois, TMI ${fisc.tmi} %)`
+  document.getElementById('cf-total-sub').textContent = (_data.revenus_perso.salaire || _data.revenus_perso.autre) ? 'CF + salaires' : 'CF + salaires — salaire non renseigné dans ton profil'
 
   document.getElementById('cf-detail').innerHTML = `
     <table style="width:100%;font-size:13px;border-collapse:collapse">
@@ -1281,7 +1284,7 @@ function renderCashflow() {
       </tr>
       ${_data.biens.map(b => {
         const cf = getCashflow(b)
-        const charges = b.credit + (b.tf||0)/12 + (b.assurance||0) + (b.charges||0)
+        const charges = b.credit + (b.tf||0) + (b.assurance||0) + (b.charges||0)   // tout est déjà en €/mois
         return `<tr style="border-top:0.5px solid var(--border)">
           <td style="padding:9px 0;font-weight:500">${b.nom}</td>
           <td style="padding:9px 0;text-align:right;color:var(--green)">${b.loyers > 0 ? fmt(b.loyers) : '—'}</td>
@@ -1318,6 +1321,15 @@ function renderCashflow() {
   })
 }
 
+// impôt annuel estimé sur les revenus fonciers au régime réel (même calcul que la page Optimisation fiscale)
+function impotFoncierEstime() {
+  let tmi = 30; try { tmi = Number(localStorage.getItem('bailo_tmi') || 30) } catch(e) {}
+  const loues = _data.biens.filter(b => b.type !== 'rp')
+  const base = getTotalLoyers() * 12
+    - loues.reduce((s, b) => s + (b.tf || 0) + (b.assurance || 0) + (b.charges || 0), 0) * 12
+    - loues.reduce((s, b) => s + (crdEstime(b) || 0) * TAUX_CRD, 0)
+  return { tmi, impot: Math.round(Math.max(0, base) * (tmi / 100 + 0.172)) }
+}
 // FISCAL
 // Revenus fonciers (location nue, SCI à l'IR) : impôt = base × (TMI + 17,2 % de prélèvements sociaux).
 // Micro-foncier seulement si loyers ≤ 15 000 €/an ; LMNP = location meublée (prélèvements sociaux 18,6 % en 2026) ;
