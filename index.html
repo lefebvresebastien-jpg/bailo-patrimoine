@@ -284,6 +284,7 @@ input, select, textarea { font-family: var(--font); }
         <div class="sidebar-user">
           <b id="user-name">Chargement…</b>
           Connecté
+          <div><a href="#" onclick="openProfilModal();return false" style="color:var(--accent);font-size:12px;text-decoration:none">👤 Mon profil (salaire, revenus)</a></div>
         </div>
         <div class="sidebar-modules">
           <a class="mod-badge bn-cross-link" href="https://gestion.bailo.pro" target="_blank">Gestion</a>
@@ -1130,7 +1131,7 @@ function genererAlertes() {
   })
   const endettement = getTauxEndettement()
   const sansSalaire = !(_data.revenus_perso.salaire || _data.revenus_perso.autre)
-  if (endettement > 50) alertes.push({ type: 'red', text: `<b>Taux d'endettement élevé</b> : ${fmtPct(endettement)} (mensualités ÷ revenus + 70 % des loyers). ${sansSalaire ? 'Ton salaire n\'est pas renseigné dans <b>Mon profil</b> : le taux réel est sûrement plus bas.' : 'La banque peut refuser un nouveau crédit.'}` })
+  if (endettement > 50) alertes.push({ type: 'red', text: `<b>Taux d'endettement élevé</b> : ${fmtPct(endettement)} (mensualités ÷ revenus + 70 % des loyers). ${sansSalaire ? 'Ton salaire n\'est pas renseigné : <a href="#" onclick="openProfilModal();return false" style="color:inherit;text-decoration:underline;font-weight:600">👤 le renseigner ici</a>, le taux réel est sûrement plus bas.' : 'La banque peut refuser un nouveau crédit.'}` })
 
   // SÉCURITÉ (corrigé le 15/07/2026) : ces 3 alertes contenaient des chiffres
   // en dur (dont une vraie estimation personnelle de Sébastien sur la vente
@@ -1280,7 +1281,7 @@ function renderCashflow() {
   document.getElementById('cf-total').textContent = fmt(total)
   const fisc = impotFoncierEstime(), apresImpot = Math.round(cf - fisc.impot / 12)
   document.getElementById('cf-net-sub').innerHTML = `Avant impôts · <b style="color:${apresImpot>=0?'var(--green)':'var(--red)'}">≈ ${fmt(apresImpot)} après impôts</b> (−${fmt(fisc.impot/12)}/mois, TMI ${fisc.tmi} %)`
-  document.getElementById('cf-total-sub').textContent = (_data.revenus_perso.salaire || _data.revenus_perso.autre) ? 'CF + salaires' : 'CF + salaires — salaire non renseigné dans ton profil'
+  document.getElementById('cf-total-sub').innerHTML = (_data.revenus_perso.salaire || _data.revenus_perso.autre) ? 'CF + salaires' : 'CF + salaires — salaire non renseigné : <a href="#" onclick="openProfilModal();return false" style="color:var(--accent)">👤 le renseigner</a>'
 
   document.getElementById('cf-detail').innerHTML = `
     <table style="width:100%;font-size:13px;border-collapse:collapse">
