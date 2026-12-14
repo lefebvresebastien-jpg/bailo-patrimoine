@@ -1677,8 +1677,18 @@ function updateSimulation() {
         Durée calculée en années civiles depuis ${bien.annee_achat}. Exonération d'impôt sur le revenu après 22 ans, totale après 30 ans.
         Estimation indicative (règles 2026) : à faire confirmer par ton notaire ou ton comptable avant de vendre.</div></div>`
   const cfChange = bien ? bien.credit : 0
-  const nouvelEndettement = Math.max(0, getTauxEndettement() - (bien ? (bien.credit / (getTotalCredit())) * getTauxEndettement() : 0))
-  const capaciteEmprunt = Math.round((_data.revenus_perso.salaire + _data.revenus_perso.autre) * 0.35 * 12 / 0.004)
+  // endettement et capacité d'emprunt « à la banque » : revenus du foyer + 70 % des loyers, 35 % maximum,
+  // nouveau prêt sur 20 ans au taux moyen ; on retire le bien vendu (ses loyers et sa mensualité)
+  const revPerso = _data.revenus_perso.salaire + _data.revenus_perso.autre
+  const capacite = (loyers, credits) => {
+    const mensuMax = Math.max(0, (revPerso + loyers * 0.7) * 0.35 - credits), r = TAUX_CRD / 12, n = 240
+    return Math.round(mensuMax * (1 - Math.pow(1 + r, -n)) / r / 1000) * 1000
+  }
+  const loyersApres = getTotalLoyers() - (bien ? bien.loyers || 0 : 0), creditsApres = getTotalCredit() - (bien ? bien.credit || 0 : 0)
+  const revApres = revPerso + loyersApres * 0.7
+  const nouvelEndettement = revApres > 0 ? creditsApres / revApres * 100 : 0
+  const capaciteAvant = capacite(getTotalLoyers(), getTotalCredit())
+  const capaciteEmprunt = capacite(loyersApres, creditsApres)
 
   document.getElementById('sim-capital').textContent = fmt(capital)
   document.getElementById('sim-capital').className = 'sim-kpi-val ' + (capital > 0 ? 'up' : 'down')
@@ -1686,7 +1696,7 @@ function updateSimulation() {
   document.getElementById('sim-cf').className = 'sim-kpi-val up'
   document.getElementById('sim-endettement').textContent = fmtPct(nouvelEndettement)
   document.getElementById('sim-endettement').className = 'sim-kpi-val ' + (nouvelEndettement < 35 ? 'up' : 'neutral')
-  document.getElementById('sim-capacite').textContent = fmt(capaciteEmprunt)
+  document.getElementById('sim-capacite').innerHTML = fmt(capaciteEmprunt) + `<div style="font-size:11px;font-weight:400;color:var(--muted)">avant vente : ${fmt(capaciteAvant)} · prêt 20 ans à ${String(TAUX_CRD*100).replace('.', ',')} %, 35 % max</div>`
 
   destroyChart('simulation')
   _charts['simulation'] = new Chart(document.getElementById('chart-simulation'), {
@@ -1694,7 +1704,7 @@ function updateSimulation() {
     data: {
       labels: ['Patrimoine net', 'Cash-flow/mois', 'Taux d\'endet. %', 'Capacité emprunt'],
       datasets: [
-        { label: 'Avant vente', data: [Math.round(getPatrimoineNet()/1000), Math.round(getTotalLoyers()-getTotalCharges()), Math.round(getTauxEndettement()), Math.round(capaciteEmprunt*0.7/1000)], backgroundColor: '#6c63ff55', borderRadius: 6 },
+        { label: 'Avant vente', data: [Math.round(getPatrimoineNet()/1000), Math.round(getTotalLoyers()-getTotalCharges()), Math.round(getTauxEndettement()), Math.round(capaciteAvant/1000)], backgroundColor: '#6c63ff55', borderRadius: 6 },
         { label: 'Après vente', data: [Math.round((getPatrimoineNet()-crd+capital)/1000), Math.round(getTotalLoyers()-getTotalCharges()+cfChange), Math.round(nouvelEndettement), Math.round(capaciteEmprunt/1000)], backgroundColor: '#34d399', borderRadius: 6 }
       ]
     },
