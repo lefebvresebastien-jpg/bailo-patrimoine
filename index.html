@@ -447,7 +447,15 @@ input, select, textarea { font-family: var(--font); }
         <div class="page" id="page-fiscal">
           <div class="card" style="margin-bottom:14px">
             <div class="card-header"><span class="card-title">Comparatif des régimes fiscaux — vos revenus locatifs</span></div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;font-size:13px">
+              <span style="color:var(--muted)">Ta tranche marginale d'imposition (TMI) :</span>
+              <select class="sim-input" id="fiscal-tmi" style="width:auto" onchange="try{localStorage.setItem('bailo_tmi',this.value)}catch(e){};renderFiscal()">
+                <option value="0">0 %</option><option value="11">11 %</option><option value="30">30 %</option><option value="41">41 %</option><option value="45">45 %</option>
+              </select>
+              <span style="color:var(--muted)">(elle figure sur ton avis d'impôt)</span>
+            </div>
             <div class="fiscal-grid" id="fiscal-regimes"></div>
+            <div id="fiscal-notes" style="margin-top:12px;font-size:12px;color:var(--muted);line-height:1.6"></div>
           </div>
           <div class="row-2">
             <div class="card">
@@ -1311,40 +1319,68 @@ function renderCashflow() {
 }
 
 // FISCAL
+// Revenus fonciers (location nue, SCI à l'IR) : impôt = base × (TMI + 17,2 % de prélèvements sociaux).
+// Micro-foncier seulement si loyers ≤ 15 000 €/an ; LMNP = location meublée (prélèvements sociaux 18,6 % en 2026) ;
+// SCI à l'IS : IS 15 % jusqu'à 42 500 € puis 25 %, avec amortissement du bâti, hors fiscalité des dividendes.
 function renderFiscal() {
+  const selTmi = document.getElementById('fiscal-tmi')
+  if (!selTmi.dataset.init) { let t = '30'; try { t = localStorage.getItem('bailo_tmi') || '30' } catch(e) {} selTmi.value = t; selTmi.dataset.init = '1' }
+  const tmi = (Number(selTmi.value) || 0) / 100
+  const PS_FONCIER = 0.172, PS_LMNP = 0.186
   const loyersAnnuels = getTotalLoyers() * 12
-  const chargesReelles = (getTotalCharges() - _data.biens.reduce((s,b) => s + b.credit, 0)) * 12
-  const interets = _data.biens.reduce((s,b) => s + b.credit * 0.3, 0) * 12
+  const loues = _data.biens.filter(b => b.type !== 'rp')
+  const chargesReelles = loues.reduce((s, b) => s + (b.tf || 0) + (b.assurance || 0) + (b.charges || 0), 0) * 12
+  const interets = Math.round(loues.reduce((s, b) => s + (crdEstime(b) || 0) * TAUX_CRD, 0))
+  const baseReel = loyersAnnuels - chargesReelles - interets
+  const amort = Math.round(loues.reduce((s, b) => s + (Number(b.valeur_achat) || 0) * 0.85 * 0.025, 0))   // bâti ≈ 85 %, sur 40 ans
+  const baseIS = Math.max(0, baseReel - amort)
+  const is = Math.round(Math.min(baseIS, 42500) * 0.15 + Math.max(0, baseIS - 42500) * 0.25)
 
   const regimes = [
-    { nom: 'Micro-foncier', desc: 'Abattement 30 % sur loyers bruts', eligible: loyersAnnuels <= 15000, impot: Math.round((loyersAnnuels * 0.7) * 0.17), saving: 0 },
-    { nom: 'Régime réel', desc: 'Déduction des charges réelles + intérêts', eligible: true, impot: Math.round(Math.max(0, loyersAnnuels - chargesReelles - interets) * 0.17), saving: 0, best: true },
-    { nom: 'LMNP micro-BIC', desc: 'Abattement 50 % (non classé) / 71 % (classé)', eligible: true, impot: Math.round((loyersAnnuels * 0.5) * 0.17), saving: 0 },
-    { nom: 'SCI à l\'IS', desc: 'Imposition à l\'IS (15 % puis 25 %)', eligible: true, impot: Math.round(Math.max(0, loyersAnnuels - chargesReelles - interets) * 0.15), saving: 0 }
+    { nom: 'Micro-foncier', desc: 'Abattement 30 % sur les loyers (location nue)', applicable: loyersAnnuels <= 15000,
+      pourquoi: `Non applicable : tes loyers (${fmt(loyersAnnuels)}/an) dépassent le plafond de 15 000 €.`,
+      impot: Math.round(loyersAnnuels * 0.7 * (tmi + PS_FONCIER)) },
+    { nom: 'Régime réel', desc: 'Loyers − charges − intérêts (location nue)', applicable: true,
+      impot: Math.round(Math.max(0, baseReel) * (tmi + PS_FONCIER)) },
+    { nom: 'LMNP micro-BIC', desc: 'Location meublée — abattement 50 %', applicable: false, info: true,
+      pourquoi: 'Pour info : suppose de louer meublé. Tes biens sont loués nus, et une SCI à l\'IR qui loue meublé risque de passer à l\'IS.',
+      impot: Math.round(loyersAnnuels * 0.5 * (tmi + PS_LMNP)) },
+    { nom: 'SCI à l\'IS', desc: 'IS 15 % puis 25 %, amortissement du bâti déduit', applicable: false, info: true,
+      pourquoi: 'Pour info : impôt payé par la SCI si les bénéfices y restent. Les sortir en dividendes coûte en plus 31,4 %, et le passage à l\'IS est quasi irréversible (plus-value de revente bien plus taxée). À étudier avec ton comptable.',
+      impot: is }
   ]
-  const minImpot = Math.min(...regimes.map(r => r.impot))
-  regimes.forEach(r => { r.saving = r.impot - minImpot })
+  const candidats = regimes.filter(r => r.applicable)
+  const minImpot = Math.min(...candidats.map(r => r.impot))
+  const best = candidats.find(r => r.impot === minImpot)
+  regimes.forEach(r => { r.best = r === best; r.ecart = r.impot - minImpot })
 
   document.getElementById('fiscal-regimes').innerHTML = regimes.map(r => `
-    <div class="fiscal-regime ${r.best ? 'best' : ''}">
-      ${r.best ? '<span class="badge-best">Recommandé pour vous</span>' : ''}
+    <div class="fiscal-regime ${r.best ? 'best' : ''}" style="${r.applicable ? '' : 'opacity:.75'}">
+      ${r.best ? '<span class="badge-best">Ton meilleur choix</span>' : ''}
       <div class="fiscal-regime-name">${r.nom}</div>
       <div class="fiscal-regime-desc">${r.desc}</div>
       <div class="fiscal-regime-impot ${r.best ? 'up' : ''}">${fmt(r.impot)}<span style="font-size:13px;font-weight:400;color:var(--muted)">/an</span></div>
-      <div class="fiscal-regime-saving ${r.saving > 0 ? 'down' : 'up'}">${r.saving > 0 ? '+' + fmt(r.saving) + ' vs optimal' : 'Régime optimal'}</div>
+      ${r.applicable
+        ? `<div class="fiscal-regime-saving ${r.ecart > 0 ? 'down' : 'up'}">${r.ecart > 0 ? '+' + fmt(r.ecart) + ' par rapport au meilleur choix' : 'Le moins d\'impôt parmi les régimes possibles'}</div>`
+        : `<div style="font-size:12px;color:var(--muted);margin-top:4px">${r.pourquoi}</div>`}
     </div>`).join('')
 
+  const deficit = baseReel < 0 ? -baseReel : 0
+  document.getElementById('fiscal-notes').innerHTML = `Impôt total = impôt sur le revenu (TMI ${Math.round(tmi*100)} %) + prélèvements sociaux. Intérêts d'emprunt estimés à partir du capital restant dû de chaque bien (taux moyen 3,5 %) : pour un chiffre exact, prends le relevé annuel de ta banque.`
   document.getElementById('fiscal-detail').innerHTML = `
     <div class="rapport-section">
-      <div class="rapport-section-title">Calcul régime réel (recommandé)</div>
+      <div class="rapport-section-title">Calcul du régime réel (location nue)</div>
       ${[
         ['Loyers annuels bruts', fmt(loyersAnnuels), ''],
-        ['Charges déductibles', '- ' + fmt(chargesReelles), 'down'],
-        ['Intérêts d\'emprunt', '- ' + fmt(interets), 'down'],
-        ['Base imposable', fmt(Math.max(0, loyersAnnuels - chargesReelles - interets)), ''],
-        ['Prélèvements sociaux (17,2 %)', fmt(Math.max(0, loyersAnnuels - chargesReelles - interets) * 0.172), 'down'],
-        ['Économie vs micro-foncier', fmt(Math.abs((loyersAnnuels * 0.7 * 0.17) - (Math.max(0, loyersAnnuels - chargesReelles - interets) * 0.17))), 'up']
+        ['Charges déductibles (taxe foncière, assurance, copro)', '- ' + fmt(chargesReelles), 'down'],
+        ['Intérêts d\'emprunt (estimés)', '- ' + fmt(interets), 'down'],
+        [baseReel >= 0 ? 'Revenu foncier imposable' : 'Déficit foncier', fmt(Math.abs(baseReel)), baseReel >= 0 ? '' : 'up'],
+        ['Impôt sur le revenu (' + Math.round(tmi*100) + ' %)', fmt(Math.max(0, baseReel) * tmi), 'down'],
+        ['Prélèvements sociaux (17,2 %)', fmt(Math.max(0, baseReel) * PS_FONCIER), 'down'],
+        ['Total impôt', fmt(Math.max(0, baseReel) * (tmi + PS_FONCIER)), 'down']
       ].map(([l, v, cls]) => `<div class="rapport-row"><span class="rapport-row-label">${l}</span><span class="rapport-row-val ${cls}">${v}</span></div>`).join('')}
+      ${deficit ? `<div style="font-size:12px;color:var(--muted);margin-top:8px">Un déficit foncier (hors intérêts) s'impute sur ton revenu global dans la limite de 10 700 €/an, le reste se reporte 10 ans sur tes revenus fonciers.</div>` : ''}
+      <div style="font-size:12px;color:var(--muted);margin-top:8px">Pour baisser cet impôt en restant en location nue : travaux d'entretien/rénovation déductibles (déficit foncier), frais de gestion et d'assurance loyers impayés, intérêts réels de la banque. Estimation indicative : fais valider par ton comptable.</div>
     </div>`
 
   destroyChart('fiscal')
