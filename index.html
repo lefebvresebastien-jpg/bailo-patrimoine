@@ -1241,7 +1241,7 @@ function renderBiens() {
         </div>` : '<div></div>'}
         <div style="background:var(--surface2);border-radius:8px;padding:12px">
           <div style="font-size:11px;color:var(--muted);margin-bottom:4px">Charges / mois</div>
-          <div style="font-size:18px;font-weight:600">${fmt(b.credit + (b.tf||0)/12 + (b.assurance||0) + (b.charges||0))}</div>
+          <div style="font-size:18px;font-weight:600">${fmt(b.credit + (b.tf||0) + (b.assurance||0) + (b.charges||0))}</div>
           <div style="font-size:11px;color:var(--muted);margin-top:2px">Crédit + TF + assurance</div>
         </div>
         <div style="background:var(--surface2);border-radius:8px;padding:12px">
