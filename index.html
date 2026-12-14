@@ -1482,10 +1482,14 @@ function surtaxePV(pv) {
   return pv * .06
 }
 // nombre d'associés par SCI (la surtaxe s'apprécie sur la part de plus-value de chaque associé)
-function associesDe(b) { try { return Math.max(1, Number(JSON.parse(localStorage.getItem('bailo_associes') || '{}')[b.id]) || 1) } catch(e) { return 1 } }
+// un bien est « en SCI » si son type est sci ou si son nom contient « SCI » ; tous les biens d'une même SCI partagent le réglage
+const estSCI = b => b.type === 'sci' || /\bSCI\b/i.test(b.nom || '')
+const cleSCI = b => (b.nom || '').replace(/\s*\(.*\)\s*$/, '').trim().toUpperCase() || String(b.id)
+function associesDe(b) { try { return Math.max(1, Number(JSON.parse(localStorage.getItem('bailo_associes') || '{}')[cleSCI(b)]) || 1) } catch(e) { return 1 } }
 function setAssocies(id, v) {
+  const b = _data.biens.find(x => String(x.id) === String(id)); if (!b) return
   let m = {}; try { m = JSON.parse(localStorage.getItem('bailo_associes') || '{}') } catch(e) {}
-  m[id] = Math.max(1, Math.round(Number(v) || 1)); try { localStorage.setItem('bailo_associes', JSON.stringify(m)) } catch(e) {}
+  m[cleSCI(b)] = Math.max(1, Math.round(Number(v) || 1)); try { localStorage.setItem('bailo_associes', JSON.stringify(m)) } catch(e) {}
   renderPlusvalues()
 }
 function calcPlusValue(b) {
@@ -1497,7 +1501,7 @@ function calcPlusValue(b) {
   const base = Math.max(0, b.valeur_estimee - prixAcq)
   const abIR = abattementIR(annees), abPS = abattementPS(annees)
   const netIR = base * (1 - abIR / 100), netPS = base * (1 - abPS / 100)
-  const n = b.type === 'sci' ? associesDe(b) : 1
+  const n = estSCI(b) ? associesDe(b) : 1
   const surtaxe = surtaxePV(netIR / n) * n
   const impot = netIR * .19 + netPS * .172 + surtaxe
   return { annees, gain, pct: Math.round(gain / b.valeur_achat * 100), abIR, abPS, netIR, impot, surtaxe, associes: n,
@@ -1518,7 +1522,7 @@ function renderPlusvalues() {
       <div class="pv-info">
         <div class="pv-name">${b.nom}</div>
         <div class="pv-detail">${r.incomplet ? pvManquant(b) : `Acheté ${fmt(b.valeur_achat)} en ${b.annee_achat} · Détenu ${r.annees} ans · Abattement ${fmtAb(r.abIR)} % (impôt) / ${fmtAb(r.abPS)} % (prél. sociaux)`}</div>
-        ${b.type === 'sci' ? `<div class="pv-detail" style="margin-top:4px">Associés de la SCI : <input type="number" min="1" max="10" value="${associesDe(b)}" onchange="setAssocies('${b.id}', this.value)" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text)"> <span style="color:var(--muted)">(pour la surtaxe)</span></div>` : ''}
+        ${estSCI(b) ? `<div class="pv-detail" style="margin-top:4px">Associés de la SCI : <input type="number" min="1" max="10" value="${associesDe(b)}" onchange="setAssocies('${b.id}', this.value)" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text)"> <span style="color:var(--muted)">(pour la surtaxe)</span></div>` : ''}
       </div>
       <div class="pv-right">
         <div class="pv-val ${r.gain < 0 ? 'down' : 'up'}">${r.incomplet ? '—' : (r.gain >= 0 ? '+' : '') + fmt(r.gain)}</div>
@@ -1588,7 +1592,7 @@ function initSimulation() {
 function choisirBienSimulation() {
   const b = _data.biens.find(x => String(x.id) === document.getElementById('sim-bien').value)
   _iraManuel = false
-  if (b) document.getElementById('sim-associes').value = b.type === 'sci' ? associesDe(b) : 1
+  if (b) document.getElementById('sim-associes').value = estSCI(b) ? associesDe(b) : 1
   if (b) {
     document.getElementById('sim-prix').value = b.valeur_estimee || ''
     document.getElementById('sim-crd').value = crdEstime(b) || ''
