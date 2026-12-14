@@ -1125,11 +1125,12 @@ function genererAlertes() {
   const locatifs = _data.biens.filter(b => b.type !== 'rp')
   locatifs.forEach(b => {
     const cf = getCashflow(b)
-    if (cf < 0) alertes.push({ type: 'red', text: `<b>${b.nom}</b> : cash-flow négatif (${fmt(cf)}/mois). Envisagez le meublé ou la revente.` })
+    if (cf < 0) alertes.push({ type: 'red', text: `<b>${b.nom}</b> : cash-flow négatif (${fmt(cf)}/mois). Pistes : revoir le loyer, renégocier le prêt ou l'assurance emprunteur, ou étudier la revente.` })
     else if (cf < 200) alertes.push({ type: 'amber', text: `<b>${b.nom}</b> : cash-flow faible (${fmt(cf)}/mois). Marge réduite en cas d'imprévu.` })
   })
   const endettement = getTauxEndettement()
-  if (endettement > 50) alertes.push({ type: 'red', text: `<b>Taux d'endettement élevé</b> : ${fmtPct(endettement)}. La banque peut refuser un nouveau crédit.` })
+  const sansSalaire = !(_data.revenus_perso.salaire || _data.revenus_perso.autre)
+  if (endettement > 50) alertes.push({ type: 'red', text: `<b>Taux d'endettement élevé</b> : ${fmtPct(endettement)} (mensualités ÷ revenus + 70 % des loyers). ${sansSalaire ? 'Ton salaire n\'est pas renseigné dans <b>Mon profil</b> : le taux réel est sûrement plus bas.' : 'La banque peut refuser un nouveau crédit.'}` })
 
   // SÉCURITÉ (corrigé le 15/07/2026) : ces 3 alertes contenaient des chiffres
   // en dur (dont une vraie estimation personnelle de Sébastien sur la vente
@@ -1139,12 +1140,8 @@ function genererAlertes() {
   // pas pour ce compte (plutôt que d'afficher un exemple générique chiffré).
   const loyersAnnuels = getTotalLoyers() * 12
   if (loyersAnnuels > 0) {
-    const chargesReelles = (getTotalCharges() - _data.biens.reduce((s,b) => s + b.credit, 0)) * 12
-    const interets = _data.biens.reduce((s,b) => s + b.credit * 0.3, 0) * 12
-    const economieFiscale = Math.round(Math.abs((loyersAnnuels * 0.7 * 0.17) - (Math.max(0, loyersAnnuels - chargesReelles - interets) * 0.17)))
-    if (economieFiscale > 100) {
-      alertes.push({ type: 'amber', text: `<b>Fiscalité</b> : passez au régime réel pour économiser ~${fmt(economieFiscale)}/an d'impôts estimés.` })
-    }
+    const fisc = impotFoncierEstime()
+    if (fisc.impot > 0) alertes.push({ type: 'amber', text: `<b>Fiscalité</b> : environ ${fmt(fisc.impot)}/an d'impôt sur tes loyers (régime réel, TMI ${fisc.tmi} %${loyersAnnuels > 15000 ? ', micro-foncier impossible au-delà de 15 000 €' : ''}). Leviers : intérêts réels, travaux déductibles — voir <b>Optimisation fiscale</b>.` })
   }
 
   const rp = _data.biens.find(b => b.type === 'rp')
@@ -1157,7 +1154,7 @@ function genererAlertes() {
   }
 
   const cfAnnuel = locatifs.reduce((s, b) => s + getCashflow(b), 0) * 12
-  alertes.push({ type: 'green', text: `<b>Patrimoine net</b> : ${fmt(getPatrimoineNet())}${cfAnnuel !== 0 ? ` — cash-flow locatif estimé ${cfAnnuel > 0 ? '+' : ''}${fmt(cfAnnuel)}/an` : ''}.` })
+  alertes.push({ type: 'green', text: `<b>Patrimoine net</b> : ${fmt(getPatrimoineNet())}${cfAnnuel !== 0 ? ` — cash-flow locatif ${cfAnnuel > 0 ? '+' : ''}${fmt(cfAnnuel)}/an avant impôts` : ''}.` })
   return alertes
 }
 
@@ -1174,7 +1171,10 @@ function renderCharts() {
     type: 'doughnut',
     data: {
       labels: locatifs.map(b => b.nom.split('—')[0].trim()),
-      datasets: [{ data: locatifs.map(b => b.valeur_estimee), backgroundColor: locatifs.map(b => b.color), borderWidth: 0 }]
+      datasets: [{ data: locatifs.map(b => b.valeur_estimee), backgroundColor: (() => {
+        const pal = ['#6c63ff', '#34d399', '#fbbf24', '#f87171', '#60a5fa', '#a78bfa', '#f472b6'], vus = new Set()
+        return locatifs.map((b, i) => { const c = b.color && !vus.has(b.color) ? b.color : pal[i % pal.length]; vus.add(c); return c })
+      })(), borderWidth: 0 }]
     },
     options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#9ca3af', font: { size: 11 }, boxWidth: 10, padding: 12 } } } }
   })
@@ -1197,7 +1197,15 @@ function renderCharts() {
     data: {
       labels: years.map(y => y.toString()),
       datasets: [{
-        data: years.map((y, i) => Math.round(getPatrimoineNet() * Math.pow(0.85, 5 - i))),
+        // reconstitution : valeur de chaque bien interpolée entre l'achat et aujourd'hui, moins le capital restant dû de l'époque
+        data: years.map(y => Math.round(_data.biens.reduce((s, b) => {
+          const a = Number(b.annee_achat) || 0
+          if (a && a > y) return s
+          const v0 = Number(b.valeur_achat) || Number(b.valeur_estimee) || 0, v1 = Number(b.valeur_estimee) || v0
+          const valeur = (!a || now <= a) ? v1 : v0 + (v1 - v0) * Math.min(1, (y - a) / (now - a))
+          const crd = crdEstime({ credit: b.credit, duree_credit_restante: Math.min(40, (Number(b.duree_credit_restante) || 0) + (now - y)) }) || 0
+          return s + valeur - Math.min(crd, valeur)
+        }, 0))),
         borderColor: '#6c63ff', backgroundColor: 'rgba(108,99,255,.1)', fill: true, tension: 0.4, pointRadius: 3, pointBackgroundColor: '#6c63ff'
       }]
     },
